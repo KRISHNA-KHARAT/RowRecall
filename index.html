@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RowRecall • CSV integrity check</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5f0;color:#152f30;font:16px/1.5 system-ui;margin:0}main{max-width:1040px;margin:auto;padding:24px}
+nav,.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}nav{justify-content:space-between;border-bottom:1px solid #becac4;padding-bottom:16px}nav b{font-size:23px;letter-spacing:-1px}small{color:#35685b;font-weight:600}
+h1{font:normal clamp(32px,5vw,55px)/1.05 Georgia;letter-spacing:-1.8px;margin:32px 0 8px}p{margin:8px 0 18px}
+button,select{cursor:pointer;padding:10px 15px;border:1px solid #b2c4bd;border-radius:8px;color:inherit;background:white;font:600 14px system-ui;max-width:100%}button:hover{background:#deebde}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:16px;margin:20px 0}
+label{font-weight:650;font-size:14px;max-width:100%}textarea{width:100%;display:block;margin-top:6px;border:1px solid #becac4;border-radius:12px;background:#fff;padding:14px;font:15px/1.45 Consolas,monospace;color:#163e37;resize:vertical}
+#run{background:#126052;color:white;padding-inline:24px}section{border-radius:14px;padding:20px 24px;background:#103837;color:#fff;margin:20px 0;overflow-wrap:anywhere}section b{color:#c3f794;font-size:21px}section div{font:18px/1.6 Consolas,monospace;margin-top:8px;color:#ffe09c}
+table{width:100%;text-align:left;border-collapse:collapse;table-layout:fixed}td,th{border-bottom:1px solid #cad3cd;padding:10px;overflow-wrap:anywhere;white-space:pre-wrap}th{font-size:13px;color:#39645d}td{font:15px/1.4 Consolas,monospace}footer{margin:28px 0;color:#546965;font-size:14px}
+</style>
+<main>
+<nav><b>↻ RowRecall</b><small>● Offline CSV comparison</small></nav>
+<h1>Did every value stay with its order?</h1>
+<p>Paste two CSV snapshots. Match records by a stable ID and check one column at a time.</p>
+<div class="bar"><small>Try a case</small><button id="swap">Rotated bins</button><button id="sort">Safe reorder</button><button id="zero">Lost zeros</button><button id="clear">Clear both</button></div>
+<div class="grid">
+<label>01 &nbsp; Original CSV<textarea rows="5" id="left" spellcheck="false"></textarea></label>
+<label>02 &nbsp; Exported CSV<textarea rows="5" id="right" spellcheck="false"></textarea></label>
+</div>
+<div class="bar"><label>Match by &nbsp;<select id="key"></select></label><label>Check &nbsp;<select id="field"></select></label>
+<button id="run">Compare →</button><button id="save" disabled>Save counts ↓</button></div>
+<section aria-live="polite" id="status"></section>
+<table hidden id="report"><thead><tr><th>Key</th><th>Original</th><th>Export</th><th>Finding</th></tr></thead><tbody id="rows"></tbody></table>
+<footer>Only the selected field is checked. A route follows a value from its old key to its new key. Review each change against the source before acting. Repeated or blank values cannot establish a route. Saved JSON includes counts only.</footer>
+</main>
+<script src="engine.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const left=$("left"),right=$("right"),key=$("key"),field=$("field"),statusBox=$("status");
+function reset(msg="Inputs changed. Compare again."){
+  statusBox.textContent=msg;$("report").hidden=true;$("rows").replaceChildren();$("save").disabled=true;
+}
+function columns(){
+  reset();
+  try{
+    const names=parseCSV(left.value).headers;
+    for(const s of [key,field]){
+      const old=s.value;
+      s.replaceChildren(...names.map(x=>new Option(x,x)));
+      s.value=names.includes(old)?old:names[s===key?0:1];
+    }
+  }catch(e){reset(e.message)}
+}
+function check(){
+  reset();
+  try{
+    const {counts:c,cycles,changes}=compare(parseCSV(left.value),parseCSV(right.value),key.value,field.value);
+    statusBox.replaceChildren();
+    const title=document.createElement("b");
+    title.textContent=c.differences?c.differences+(c.differences===1?" difference":" differences")+" · "+c.rotated+" records in closed moves":"No differences in this field";
+    statusBox.append(title,document.createElement("br"),c.original+" original rows · "+c.exported+" exported rows · "+c.cycles+(c.cycles===1?" closed route":" closed routes"));
+    for(const route of cycles.slice(0,5)){
+      const line=document.createElement("div");
+      line.textContent=route.slice(0,10).concat(route.length>10?["…",route[0]]:[route[0]]).join(" → ");
+      statusBox.append(line);
+    }
+    if(cycles.length>5||changes.length>100)statusBox.append(" Preview limited to 5 routes and 100 differences.");
+    $("report").hidden=!changes.length;
+    for(const {id,from,to,kind} of changes.slice(0,100)){
+      const row=$("rows").insertRow();
+      for(const v of [id,from,to,kind]) row.insertCell().textContent=v===undefined?"(absent)":JSON.stringify(v);
+    }
+    $("save").disabled=false;
+    $("save").onclick=()=>{
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(c,null,2)],{type:"application/json"}));
+      a.download="rowrecall-counts.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    };
+  }catch(e){reset(e.message)}
+}
+left.oninput=columns;right.oninput=key.onchange=field.onchange=()=>reset();
+$("run").onclick=check;
+$("clear").onclick=()=>{left.value=right.value="";key.replaceChildren();field.replaceChildren();reset("Paste the original CSV first.");left.focus()};
+function demo(mode){
+  const h="Order,Bin,SKU\n", a="K41,A2,0017", b="K42,B7,0038", c="K43,C4,0086";
+  left.value=h+[a,b,c].join("\n");
+  right.value=h+(mode==="swap"?["K41,C4,0017","K42,A2,0038","K43,B7,0086"]:mode==="sort"?[c,a,b]:["K41,A2,17",b,c]).join("\n");
+  columns();key.value="Order";field.value=mode==="zero"?"SKU":"Bin";check();
+}
+for(const id of ["swap","sort","zero"]) $(id).onclick=()=>demo(id);
+demo("swap");
+</script></html>
